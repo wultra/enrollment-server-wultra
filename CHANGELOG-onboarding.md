@@ -8,6 +8,66 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 
+### Added
+
+- Added ReadID (Signicat) NFC document verification provider module with OAuth token handling and SDK initialization, enabled by `enrollment-server-onboarding.document-verification.provider=readid` [(#2002)](https://github.com/wultra/enrollment-server/issues/2002)
+- Added `POST /api/identity/document/verify` endpoint and provider session support (`es_document_verification.provider_session_id`) [(#2005)](https://github.com/wultra/enrollment-server/issues/2005)
+- Added `DocumentVerificationProvider.supportsProviderSession` SPI default method [(#2005)](https://github.com/wultra/enrollment-server/issues/2005)
+- Added ReadID (Signicat) session evaluation and extracted chip data mapping for NFC document verification [(#2003)](https://github.com/wultra/enrollment-server/issues/2003)
+- Added ReadID (Signicat) document submit and verification with face image storage, document data crosscheck (prefix matching only for names taken from the MRZ, reported as `nameFromMrz` in the extracted data) and session deletion, configured by new `enrollment-server-onboarding.document-verification.readid.*` properties [(#2004)](https://github.com/wultra/enrollment-server/issues/2004)
+- Added `documentScanningMethod` (`IMAGE_UPLOAD` or `PROVIDER_SESSION`) to the `POST /api/configuration` response so mobile clients can choose between optical and NFC document scanning [(#2039)](https://github.com/wultra/enrollment-server/issues/2039)
+
+
+### Changed
+
+- Changed `es_document_verification.filename` to nullable [(#2005)](https://github.com/wultra/enrollment-server/issues/2005)
+- Changed `/api/identity/document/init-sdk` to look up the identity verification before calling the provider and, for providers with provider session support, to be allowed only in the upload phase [(#2005)](https://github.com/wultra/enrollment-server/issues/2005)
+- Changed iProov enrolment to send the trusted photo with source `eid` (chip photo) when the ReadID document verification provider is used [(#2004)](https://github.com/wultra/enrollment-server/issues/2004)
+
+
+### Fixed
+
+- Fixed upscaling of trusted face photos with a custom image type, e.g. 16-bit or grey-with-alpha PNG [(#2004)](https://github.com/wultra/enrollment-server/issues/2004)
+
+
+## [2.3.0] - Unreleased
+
+
+### Added
+
+- Added optional `enrollment-server-onboarding.document-verification.microblink.requiredChecks` configuration property; when set, Microblink document verification additionally requires all configured 2nd level checks to have `result=Pass` [(#1978)](https://github.com/wultra/enrollment-server/issues/1978)
+- Added `details` (failed provider checks and internal required checks with their actual result, e.g. `Fail`, `NotPerformed`, `Unknown`) to `documentVerificationResult` of the `DOCUMENT_VERIFICATION_FINISHED` event and to the document in the client evaluation request (provider checks only) [(#1979)](https://github.com/wultra/enrollment-server/issues/1979)
+- Added `DocumentVerificationProvider.evaluateDetails` SPI default method [(#1979)](https://github.com/wultra/enrollment-server/issues/1979)
+- Added `details` (a list of fail categories, feedback codes and failed signals) of a rejected iProov presence check to the `PRESENCE_CHECK_FINISHED` event and to the audit [(#1993)](https://github.com/wultra/enrollment-server/issues/1993)
+- Added `PresenceCheckResult.details` to the presence check SPI [(#1993)](https://github.com/wultra/enrollment-server/issues/1993)
+
+
+### Changed
+
+- Changed Microblink reject reasons to the simplified `Rejected by provider` and `Rejected by internal configuration`; the final document verification reject reason no longer contains the `uploadId=` prefix or list brackets [(#1979)](https://github.com/wultra/enrollment-server/issues/1979)
+- Changed Microblink document type check to run when the document is submitted, so a mismatch is reported in `DOCUMENT_VERIFICATION_FINISHED` [(#1979)](https://github.com/wultra/enrollment-server/issues/1979)
+- Moved `details` of the `PRESENCE_CHECK_FINISHED` event from `presenceCheck.details` to `presenceCheck.presenceCheckResult.details`, consistent with `DOCUMENT_VERIFICATION_FINISHED` [(#2020)](https://github.com/wultra/enrollment-server/issues/2020)
+- Updated the iProov API definition to 2.20.2 and used the generated `ClaimValidateResponse` to evaluate the presence check [(#1993)](https://github.com/wultra/enrollment-server/issues/1993)
+- Changed iProov reject reason to the constant `Rejected by provider`, the legacy iProov `reason` is no longer used [(#1993)](https://github.com/wultra/enrollment-server/issues/1993)
+- Changed iProov presence check not to log, throw nor store the raw `/validate` response body, also not in `errorDetail` [(#1993)](https://github.com/wultra/enrollment-server/issues/1993)
+- Removed the repeated Microblink document type check from the final document verification; it is performed only on submit [(#1995)](https://github.com/wultra/enrollment-server/issues/1995)
+
+
+### Removed
+
+- Removed the iProov `riskProfile` configuration property, the iProov API no longer supports it [(#1993)](https://github.com/wultra/enrollment-server/issues/1993)
+
+
+### Fixed
+
+- Fixed presence check initialization retry that skipped the iProov image enrol after a failed initialization and then failed with `invalid_user_id` [(#2014)](https://github.com/wultra/enrollment-server/issues/2014)
+- Fixed iProov enrol error message to contain the real enrol response; an image rejected by iProov (HTTP 400) is now reported as a presence check failure instead of a remote communication error [(#2014)](https://github.com/wultra/enrollment-server/issues/2014)
+- Fixed `ProcessedDocumentDataEntity.data` column definition from `CLOB` to `BLOB` for Hibernate-generated schemas; no database migration is needed [(#2023)](https://github.com/wultra/enrollment-server/issues/2023)
+
+
+## [2.2.7] - 2026-11-19
+
+
 ### Changed
 
 - Changed Microblink document verification decision to use the `verification.recommendedOutcome` response field; only `Accept` is considered successful [(#1962)](https://github.com/wultra/enrollment-server/issues/1962)
@@ -116,7 +176,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Configured annotationProcessorPaths for Lombok in maven-compiler-plugin [(#1781)](https://github.com/wultra/enrollment-server/issues/1781)
 - Populated message field for structured (kv) log calls [(#1819)](https://github.com/wultra/enrollment-server/issues/1819)
 
-[unreleased]: https://github.com/wultra/enrollment-server/compare/2.2.4...HEAD
+[unreleased]: https://github.com/wultra/enrollment-server/compare/2.3.0...HEAD
+[2.3.0]: https://github.com/wultra/enrollment-server/compare/2.2.7...2.3.0
+[2.2.7]: https://github.com/wultra/enrollment-server/compare/2.2.6...2.2.7
+[2.2.6]: https://github.com/wultra/enrollment-server/compare/2.2.5...2.2.6
 [2.2.5]: https://github.com/wultra/enrollment-server/compare/2.2.4...2.2.5
 [2.2.4]: https://github.com/wultra/enrollment-server/compare/2.2.3...2.2.4
 [2.2.3]: https://github.com/wultra/enrollment-server/compare/2.2.2...2.2.3

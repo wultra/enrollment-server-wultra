@@ -507,6 +507,7 @@ Events from the liveness/presence provider, including initialization, execution,
 |-----------------------|--------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------|
 | `presenceCheckStatus` | Result of presence check verification. Possible values: `IN_PROGRESS`, `ACCEPTED`, `REJECTED`, `FAILED`                                                                              |
 | `rejectReason`        | Reason for the presence check verification failure. This should be interpreted only when `presenceCheckStatus` is `REJECTED`; for other statuses it may be absent, `null`, or empty. |
+| `details`             | Diagnostics of the rejection (iProov only), see below. Present only when the provider returned them.                                                                                 |
 
 
 ### Message `Uploaded presence check data for user: {userId}`
@@ -517,6 +518,17 @@ Liveness data was uploaded to the presence check provider by calling the `POST /
 ### Message `Got presence check result: {presenceCheckStatus}, rejectReason: {rejectReason} for user: {userId}`
 
 The server received the result of the presence check verification.
+
+When the presence check is rejected by iProov, the audit contains the `details` parameter with the same list of items as the `PRESENCE_CHECK_FINISHED` event,
+see [Events](./Events.md#details-of-presence-check-rejection). Only the failed signals are listed.
+
+```json
+[
+    {"type": "fail_categories", "code": "user_related_issue"},
+    {"type": "feedback_codes", "code": "user_obscured_face"},
+    {"type": "signals", "code": "matching", "message": "Fail"}
+]
+```
 
 
 ### Message `Clean up presence check data for user: {userId}`
@@ -554,9 +566,12 @@ Event-specific parameters:
 
 | Parameter               | Description                                                                                                            |
 |-------------------------|------------------------------------------------------------------------------------------------------------------------|
-| `providerName`          | Name of the provider, currently only `Microblink` is used                                                              |
+| `providerName`          | Name of the provider, `Microblink` or `ReadID`                                                                         |
 | `documentType`          | Type of document. Possible values: `ID_CARD`, `PASSPORT`, `DRIVING_LICENSE`, `SELFIE_PHOTO`, `SELFIE_VIDEO`, `UNKNOWN` |
 | `documentResponseJson`  | JSON response from the document verification provider without personal data                                            |
+
+For ReadID, `documentResponseJson` is the stored pseudonymous result: `evaluation` (`accepted`, `retryable`, `failedChecks` with codes only)
+and `session` (session ID, verification statuses, hash match flags, document code and issuing country), see [ReadID](./Configuration-Verification-Providers.md#readid).
 
 
 ### Message `Submit documents for user: {userId}, document IDs: {documentUploadIds}`

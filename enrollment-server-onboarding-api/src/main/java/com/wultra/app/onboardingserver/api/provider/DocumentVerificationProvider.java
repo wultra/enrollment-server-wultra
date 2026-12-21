@@ -36,6 +36,11 @@ import java.util.Map;
 public interface DocumentVerificationProvider {
 
     /**
+     * SDK init attribute with the process ID, set by the server for {@link #supportsProviderSession()} providers.
+     */
+    String ATTRIBUTE_PROCESS_ID = "processId";
+
+    /**
      * Check document submit result and return data extracted from the document (including photo) and identifiers
      *
      * @param id Owner identification.
@@ -116,6 +121,29 @@ public interface DocumentVerificationProvider {
      * @throws DocumentVerificationException When an error during parsing rejection reasons occurred
      */
     List<String> parseRejectionReasons(DocumentResultEntity docResult) throws DocumentVerificationException;
+
+    /**
+     * Evaluate details of a stored document verification result, e.g. failed checks.
+     * <p>
+     * Details of type {@link DocumentVerificationDetail.Type#PROVIDER} come from the provider's response,
+     * details of type {@link DocumentVerificationDetail.Type#INTERNAL} from the server configuration.
+     * The default implementation returns no details.
+     *
+     * @param verificationResult Stored verification result of the document, may be {@code null}.
+     * @return Evaluation details, never {@code null}.
+     */
+    default List<DocumentVerificationDetail> evaluateDetails(final String verificationResult) {
+        return List.of();
+    }
+
+    /**
+     * Whether the SDK uploads documents directly to the provider, verified by provider session ID.
+     *
+     * @return {@code true} if provider sessions are supported, {@code false} by default.
+     */
+    default boolean supportsProviderSession() {
+        return false;
+    }
 
     /**
      * Initializes document verification SDK.
