@@ -23,11 +23,13 @@ import com.wultra.app.onboardingserver.common.database.ProcessedDocumentDataRepo
 import com.wultra.core.rest.client.base.DefaultRestClient;
 import com.wultra.core.rest.client.base.RestClient;
 import com.wultra.core.rest.client.base.RestClientException;
+import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.factory.annotation.Qualifier;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.boot.context.properties.EnableConfigurationProperties;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
+import org.springframework.core.retry.RetryPolicy;
 import org.springframework.http.HttpHeaders;
 import org.springframework.http.MediaType;
 import org.springframework.util.StringUtils;
@@ -44,9 +46,11 @@ import java.time.Duration;
 @ConditionalOnProperty(value = "enrollment-server-onboarding.document-verification.provider", havingValue = "readid")
 @EnableConfigurationProperties(ReadIdConfigProperties.class)
 @Configuration
+@Slf4j
 class ReadIdConfig {
 
-    private static final Duration BUSY_RETRY_DELAY = Duration.ofSeconds(1);
+    private static final Duration BUSY_RETRY_INITIAL_DELAY = Duration.ofMillis(500);
+    private static final Duration BUSY_RETRY_MAX_DELAY = Duration.ofSeconds(3);
 
     @Bean("readIdClock")
     Clock readIdClock() {
@@ -55,6 +59,8 @@ class ReadIdConfig {
 
     @Bean("readIdRestClient")
     RestClient readIdRestClient(final ReadIdConfigProperties properties) throws RestClientException {
+        logger.info("Registering ReadID RestClient with base URL: {}", properties.getRestClientConfig().getBaseUrl());
+
         final HttpHeaders httpHeaders = new HttpHeaders();
         httpHeaders.add(HttpHeaders.ACCEPT, MediaType.APPLICATION_JSON_VALUE);
         properties.getRestClientConfig().setDefaultHttpHeaders(httpHeaders);
@@ -126,7 +132,15 @@ class ReadIdConfig {
                         .build())
                 .extractedDataCheckEnabled(properties.isExtractedDataCheckEnabled())
                 .deleteSessionEnabled(properties.isDeleteSessionEnabled())
-                .busyRetryDelay(BUSY_RETRY_DELAY)
+                .busyRetryPolicy(RetryPolicy.builder()
+                        .includes(ReadIdDocumentVerificationProvider.SessionBusyException.class)
+                        // limited by the timeout only
+                        .maxRetries(Long.MAX_VALUE)
+                        .delay(BUSY_RETRY_INITIAL_DELAY)
+                        .multiplier(2.0)
+                        .maxDelay(BUSY_RETRY_MAX_DELAY)
+                        .timeout(properties.getSessionFinishTimeout())
+                        .build())
                 .clock(clock)
                 .build();
     }
@@ -135,6 +149,7 @@ class ReadIdConfig {
         if (StringUtils.hasText(properties.getSdkBaseUrl())) {
             return properties.getSdkBaseUrl().trim();
         }
-        return properties.getRestClientConfig().getBaseUrl().trim().replaceAll("/+$", "") + "/odata/v1/ODataServlet/";
+        final String baseUrl = StringUtils.trimTrailingCharacter(properties.getRestClientConfig().getBaseUrl().trim(), '/');
+        return baseUrl + "/odata/v1/ODataServlet/";
     }
 }

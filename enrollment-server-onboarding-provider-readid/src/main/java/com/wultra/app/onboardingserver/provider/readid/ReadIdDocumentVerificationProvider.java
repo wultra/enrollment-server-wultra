@@ -36,6 +36,9 @@ import com.wultra.app.onboardingserver.provider.readid.ReadIdRestApiService.Unsu
 import lombok.Builder;
 import lombok.NonNull;
 import lombok.extern.slf4j.Slf4j;
+import org.springframework.core.retry.RetryException;
+import org.springframework.core.retry.RetryPolicy;
+import org.springframework.core.retry.RetryTemplate;
 import org.springframework.transaction.support.TransactionSynchronization;
 import org.springframework.transaction.support.TransactionSynchronizationManager;
 import org.springframework.util.StringUtils;
@@ -48,10 +51,12 @@ import javax.imageio.ImageIO;
 import java.awt.image.BufferedImage;
 import java.io.ByteArrayInputStream;
 import java.io.IOException;
+import java.io.Serial;
 import java.time.Clock;
 import java.time.Duration;
 import java.time.LocalDate;
 import java.util.*;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.Function;
 import java.util.stream.Collectors;
 import java.util.stream.Stream;
@@ -113,7 +118,7 @@ public class ReadIdDocumentVerificationProvider implements DocumentVerificationP
     private final boolean extractedDataCheckEnabled;
     private final boolean deleteSessionEnabled;
     @NonNull
-    private final Duration busyRetryDelay;
+    private final RetryPolicy busyRetryPolicy;
     @NonNull
     private final Clock clock;
 
@@ -269,7 +274,7 @@ public class ReadIdDocumentVerificationProvider implements DocumentVerificationP
     /**
      * Finishes, reads and evaluates the session and downloads the face image of an accepted session.
      *
-     * @return verified session, {@code null} when the session is still finishing after the retry
+     * @return verified session, {@code null} when the session is still finishing after the timeout
      */
     private VerifiedSession verifySession(final SubmittedDocument document, final String sessionId)
             throws DocumentVerificationException, RemoteCommunicationException {
@@ -279,16 +284,11 @@ public class ReadIdDocumentVerificationProvider implements DocumentVerificationP
             return new VerifiedSession(session, evaluate(session, sessionId, document), null, null);
         }
         restApiService.finishSession(sessionId);
-        session = readSession(sessionId);
-        if (BUSY.equals(session.text("/finish"))) {
-            if (!sleep(busyRetryDelay)) {
-                return null;
-            }
-            session = readSession(sessionId);
-            if (BUSY.equals(session.text("/finish"))) {
-                return null;
-            }
+        final Optional<ReadIdSessionView> finishedSession = awaitFinishedSession(sessionId);
+        if (finishedSession.isEmpty()) {
+            return null;
         }
+        session = finishedSession.get();
 
         ReadIdEvaluation evaluation = evaluate(session, sessionId, document);
         if (!evaluation.accepted()) {
@@ -327,18 +327,18 @@ public class ReadIdDocumentVerificationProvider implements DocumentVerificationP
         } catch (IOException e) {
             logger.info("Face image cannot be decoded", action("submitDocuments"), kv("provider", PROVIDER), kv("sessionId", sessionId),
                     kv("code", FACE_IMAGE_UNSUPPORTED_FORMAT), kv("exception", e.getClass().getSimpleName()));
-            return Optional.of(new FailedCheck(FACE_IMAGE_UNSUPPORTED_FORMAT, "Face image cannot be decoded"));
+            return Optional.of(FailedCheck.builder().code(FACE_IMAGE_UNSUPPORTED_FORMAT).message("Face image cannot be decoded").build());
         }
         if (image == null) {
             logger.info("Face image cannot be decoded", action("submitDocuments"), kv("provider", PROVIDER), kv("sessionId", sessionId),
                     kv("code", FACE_IMAGE_UNSUPPORTED_FORMAT));
-            return Optional.of(new FailedCheck(FACE_IMAGE_UNSUPPORTED_FORMAT, "Face image cannot be decoded"));
+            return Optional.of(FailedCheck.builder().code(FACE_IMAGE_UNSUPPORTED_FORMAT).message("Face image cannot be decoded").build());
         }
         final JsonNode metadata = session.node(ReadIdSessionEvaluator.FACE_IMAGE_POINTER);
         if (metadata == null || image.getWidth() != metadata.path("width").intValue() || image.getHeight() != metadata.path("height").intValue()) {
             logger.info("Face image size does not match the session", action("submitDocuments"), kv("provider", PROVIDER), kv("sessionId", sessionId),
                     kv("code", FACE_IMAGE_MISMATCH));
-            return Optional.of(new FailedCheck(FACE_IMAGE_MISMATCH, "Face image size does not match the session"));
+            return Optional.of(FailedCheck.builder().code(FACE_IMAGE_MISMATCH).message("Face image size does not match the session").build());
         }
         return Optional.empty();
     }
@@ -357,17 +357,54 @@ public class ReadIdDocumentVerificationProvider implements DocumentVerificationP
     }
 
     /**
-     * Blocks the request thread once for the short, bounded retry delay of a session that is still finishing.
+     * Reads the finishing session repeatedly while it is busy, blocking the request thread as limited by the retry policy.
      *
-     * @return {@code false} if interrupted
+     * @return finished session, empty when still busy after the timeout or when interrupted
      */
-    private static boolean sleep(final Duration delay) {
+    private Optional<ReadIdSessionView> awaitFinishedSession(final String sessionId)
+            throws DocumentVerificationException, RemoteCommunicationException {
+
+        final long start = System.nanoTime();
+        final AtomicInteger attemptCounter = new AtomicInteger();
         try {
-            Thread.sleep(delay.toMillis());
-            return true;
-        } catch (InterruptedException e) {
-            Thread.currentThread().interrupt();
-            return false;
+            final ReadIdSessionView session = new RetryTemplate(busyRetryPolicy).execute(() -> readNotBusySession(sessionId, attemptCounter));
+            logger.info("Session finish completed", action("submitDocuments"), kv("provider", PROVIDER), kv("sessionId", sessionId),
+                    kv("attempt", attemptCounter.get()), kv("durationMs", Duration.ofNanos(System.nanoTime() - start).toMillis()));
+            return Optional.of(session);
+        } catch (RetryException e) {
+            // RetryTemplate wraps every failure of the operation, not only the retried one
+            final Throwable cause = e.getCause();
+            if (cause instanceof SessionBusyException) {
+                return Optional.empty();
+            } else if (cause instanceof DocumentVerificationException documentVerificationException) {
+                throw documentVerificationException;
+            } else if (cause instanceof RemoteCommunicationException remoteCommunicationException) {
+                throw remoteCommunicationException;
+            } else if (cause instanceof RuntimeException runtimeException) {
+                throw runtimeException;
+            } else {
+                throw new IllegalStateException("Reading the session failed", e);
+            }
+        }
+    }
+
+    private ReadIdSessionView readNotBusySession(final String sessionId, final AtomicInteger attemptCounter)
+            throws DocumentVerificationException, RemoteCommunicationException, SessionBusyException {
+
+        final int attempt = attemptCounter.incrementAndGet();
+        logger.info("Read finished session initiated", action("readFinishedSession"), stateInitiated(), kv("provider", PROVIDER), kv("sessionId", sessionId), kv("attempt", attempt));
+        try {
+            final ReadIdSessionView session = readSession(sessionId);
+            if (BUSY.equals(session.text("/finish"))) {
+                throw new SessionBusyException();
+            }
+            logger.info("Read finished session succeeded", action("readFinishedSession"), stateSucceeded(), kv("provider", PROVIDER), kv("sessionId", sessionId), kv("attempt", attempt));
+            return session;
+        } catch (Exception e) {
+            // the exception message is omitted on purpose: it may carry the response body
+            logger.warn("Read finished session failed", action("readFinishedSession"), stateFailed(), kv("provider", PROVIDER), kv("sessionId", sessionId), kv("attempt", attempt),
+                    kv("exception", e.getClass().getSimpleName()));
+            throw e;
         }
     }
 
@@ -382,7 +419,12 @@ public class ReadIdDocumentVerificationProvider implements DocumentVerificationP
     }
 
     private static DocumentSubmitResult rejectedWithoutSession(final SubmittedDocument document, final String code) {
-        final ReadIdEvaluation evaluation = new ReadIdEvaluation(false, false, true, List.of(new FailedCheck(code, code)));
+        final ReadIdEvaluation evaluation = ReadIdEvaluation.builder()
+                .accepted(false)
+                .retryable(false)
+                .foreign(true)
+                .failedChecks(List.of(FailedCheck.builder().code(code).message(code).build()))
+                .build();
         final ObjectNode resultJson = ReadIdResultJsonBuilder.toResultJson(new ReadIdSessionView(JsonNodeFactory.instance.objectNode()), evaluation);
         final DocumentSubmitResult result = newResult(document);
         result.setRejectReason(DocumentVerificationEntity.REJECT_REASON_BY_PROVIDER);
@@ -399,8 +441,13 @@ public class ReadIdDocumentVerificationProvider implements DocumentVerificationP
     }
 
     private static ReadIdEvaluation withFailedCheck(final ReadIdEvaluation evaluation, final String code, final String message) {
-        final List<FailedCheck> failedChecks = Stream.concat(evaluation.failedChecks().stream(), Stream.of(new FailedCheck(code, message))).toList();
-        return new ReadIdEvaluation(false, false, evaluation.foreign(), failedChecks);
+        final FailedCheck failedCheck = FailedCheck.builder().code(code).message(message).build();
+        return ReadIdEvaluation.builder()
+                .accepted(false)
+                .retryable(false)
+                .foreign(evaluation.foreign())
+                .failedChecks(Stream.concat(evaluation.failedChecks().stream(), Stream.of(failedCheck)).toList())
+                .build();
     }
 
     private static List<String> failedCheckCodes(final ReadIdEvaluation evaluation) {
@@ -614,7 +661,19 @@ public class ReadIdDocumentVerificationProvider implements DocumentVerificationP
         return new VerificationSdkInfo(attributes).toString();
     }
 
-    private record VerifiedSession(ReadIdSessionView session, ReadIdEvaluation evaluation, String extractedData,
-                                   byte[] faceImage) {
+    private record VerifiedSession(
+            ReadIdSessionView session,
+            ReadIdEvaluation evaluation,
+            String extractedData,
+            byte[] faceImage) {
+    }
+
+    /**
+     * Signals a session still being finished by ReadID, so that reading it is retried.
+     */
+    static final class SessionBusyException extends Exception {
+
+        @Serial
+        private static final long serialVersionUID = 1L;
     }
 }

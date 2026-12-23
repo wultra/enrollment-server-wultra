@@ -19,6 +19,7 @@ New optional ReadID properties with the prefix `enrollment-server-onboarding.doc
 | Property                       | Default | Note                                                                               |
 |--------------------------------|---------|------------------------------------------------------------------------------------|
 | `maxSessionAge`                | `30m`   | Maximum age of the ReadID session at document submit, at most `24h`.               |
+| `sessionFinishTimeout`         | `15s`   | How long the document submit waits for a busy ReadID session, at most `1m`.        |
 | `extractedDataCheckEnabled`    | `true`  | Whether names and date of birth of all documents must match.                       |
 | `deniedIssuingCountries`       | `UTO`   | Denied issuing countries, the default denies specimen documents.                   |
 | `acceptChipAuthenticationOnly` | `false` | Whether chip authentication (EAC-CA) is accepted instead of active authentication. |
@@ -37,6 +38,20 @@ See [ReadID Configuration](./Configuration-Properties.md#readid-configuration).
 Providers whose mobile SDK uploads documents directly to the provider are supported through provider sessions.
 The mock provider and the ReadID provider implement it.
 See [Onboarding API](./Onboarding-API.md#document-verification-by-provider-sdk) for the new `POST /api/identity/document/verify` endpoint and the SPI.
+
+
+### Document Scanning Method
+
+The response of `POST /api/configuration` contains a new attribute `documentScanningMethod`, so that mobile clients can choose how to scan documents.
+The change is additive.
+
+| Value              | Configured provider                            | Mobile client submits documents via       |
+|--------------------|------------------------------------------------|-------------------------------------------|
+| `IMAGE_UPLOAD`     | Provider without provider session support      | `POST /api/v2/identity/document/submit`   |
+| `PROVIDER_SESSION` | Provider with provider session support         | `POST /api/identity/document/verify`      |
+
+The mock provider supports provider sessions, so it now reports `PROVIDER_SESSION`. It still accepts image uploads
+via `/api/v2/identity/document/submit`.
 
 
 ### Database
